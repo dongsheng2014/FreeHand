@@ -48,7 +48,8 @@ def codex(monkeypatch, request):
                 models = [{"slug": "test-model", "display_name": "Test Model"}]
                 version = dict(parse_qsl(urlsplit(self.path).query)).get("client_version", "0")
                 if tuple(map(int, version.split("."))) >= (0, 177, 1):
-                    models.append({"slug": "gpt-6.3-astra", "visibility": "list"})
+                    models.append({"slug": "gpt-6.3-astra", "visibility": "list",
+                                   "supported_reasoning_levels": [{"effort": "high"}, {"effort": "persistent"}]})
                 send_json(self, 200, {"models": models})
             else:
                 send_json(self, 404, {})
@@ -187,6 +188,29 @@ def device_store(isolated_home):
                      "access_token": access_token(1), "workspace": "fixture-workspace"}
     store.save(data)
     return store
+
+
+def test_device_persistent_effort_in_picker_and_requests(device_store, codex, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = "gpt-6.3-astra"
+    session.set_default_provider(providers.RESPONSES, {"api_base": auth.CODEX_API_BASE, "model": model})
+    cfg = session.new_config(tmp_path, interactive=True)
+    assert "persistent" in session.model_efforts(cfg)  # before the first background refresh
+    assert ui.models_reply(cfg)["efforts"][model] == ["high", "persistent"]
+    assert "persistent" not in session.model_efforts(cfg, "test-model")
+    assert "persistent" not in session.model_efforts({**cfg, "api_base": auth.RESOURCE})
+
+    app = object.__new__(ui.Interactive)
+    app.agent = Agent(tmp_path / "agent")
+    app.agent.cfg.update(cfg)
+    app.select = lambda title, rows, **kw: rows.index(("persistent", ""))
+    app.set_config = app.agent.cfg.__setitem__
+    app.say = lambda *args: None
+    app.command("/effort")
+    assert app.agent.cfg["reasoning_effort"] == "persistent"
+    assert session.model_changes(app.agent.cfg, "test-model")["reasoning_effort"] == "max"
+    assert cli.main(["--model", model, "--effort", "persistent", "-p", "test effort"]) == 0
+    assert codex[0][-1][1]["reasoning"]["effort"] == "persistent"
 
 
 def test_device_profile_survives_edits_and_switching_between_auth_modes(device_store, tmp_path):

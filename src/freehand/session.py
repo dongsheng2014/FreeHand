@@ -254,9 +254,18 @@ def sync_connection(data: dict[str, Any]) -> None:
 
 def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]:
     """The reasoning efforts to offer for *model* (default: the config's) at the config's service: those the service
-    publishes, [] when it cannot be set, and every level but "none" when nothing is known (a gateway, say)."""
+    publishes, [] when it cannot be set, and the default levels when nothing is known (a gateway, say)."""
     name = str(model if model is not None else config.get("model") or "")
-    cached = modelmetadata.clean_efforts(models_cache().get("efforts"))
+    cache = models_cache()
+    if providers.codex_signs(config):
+        # The device catalog can offer more levels than the public API for the same model ID.
+        entry = (cache.get("models") or {}).get(name)
+        levels = entry.get("codex_efforts") if isinstance(entry, dict) else None
+        if isinstance(levels, list) and all(level in modelmetadata.LEVELS for level in levels):
+            return levels
+        if name == "gpt-6.3-astra":  # --effort is validated before the first background refresh
+            return [*modelmetadata.DEFAULT_EFFORTS, "persistent"]
+    cached = modelmetadata.clean_efforts(cache.get("efforts"))
     found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], config.get("api_base"), name)
     return list(modelmetadata.DEFAULT_EFFORTS) if found is None else found
 
@@ -451,9 +460,14 @@ def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSE
             prev = known.get(m["slug"]) if isinstance(known.get(m["slug"]), dict) else {}
             merged = {**prev, **{k: m.get(k) for k in ("display_name", "context_window", "visibility",
                                                        "input_modalities") if m.get(k) is not None}}
+            if api_base.rstrip("/") == auth.CODEX_API_BASE:
+                levels = m.get("supported_reasoning_levels")
+                if isinstance(levels, list):
+                    offered = [item.get("effort") for item in levels if isinstance(item, dict)]
+                    merged["codex_efforts"] = [level for level in modelmetadata.LEVELS if level in offered]
             known[m["slug"]] = merged
         cache = {"fetched": time.time(), "models": known}
-        if previous.get("efforts"):                  # synced from the catalog, which a service's list does not carry
+        if previous.get("efforts"):                  # synced separately from the public catalog
             cache["efforts"] = previous["efforts"]
         _atomic_write_json(auth.home() / "models.json", cache)
     return models
