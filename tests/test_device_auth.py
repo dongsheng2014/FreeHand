@@ -45,7 +45,11 @@ def codex(monkeypatch, request):
             if urlsplit(self.path).path == "/codex/models":
                 if failure == "redirect":
                     return self.redirect()
-                send_json(self, 200, {"models": [{"slug": "test-model", "display_name": "Test Model"}]})
+                models = [{"slug": "test-model", "display_name": "Test Model"}]
+                version = dict(parse_qsl(urlsplit(self.path).query)).get("client_version", "0")
+                if tuple(map(int, version.split("."))) >= (0, 177, 1):
+                    models.append({"slug": "gpt-6.3-astra", "visibility": "list"})
+                send_json(self, 200, {"models": models})
             else:
                 send_json(self, 404, {})
 
@@ -131,7 +135,9 @@ def test_device_login_drives_a_new_session_and_leaves_browser_credentials_separa
 
     cfg = session.new_config(tmp_path, interactive=False)
     assert session.credentials_problem(cfg) is None
-    assert ui.list_models(cfg) == ["test-model"] and cli.main(["models"]) == 0
+    assert ui.list_models(cfg) == ["test-model", "gpt-6.3-astra"]
+    assert cli.main(["models"]) == 0
+    assert "gpt-6.3-astra" in capsys.readouterr().out.splitlines()
     queries = [r for r in requests if r[0].startswith("/codex/models?")]
     assert len(queries) == 2 and all(r[2]["Chatgpt-Account-Id"] == "fixture-workspace" for r in queries)
     assert cli.main(["--model", "test-model", "-p", "test device sign-in"]) == 0
